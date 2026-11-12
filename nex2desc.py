@@ -1,9 +1,10 @@
-"""讀取 STANDARD NEXUS 特徵資料，將所選物種匯出為 Markdown 比較表。"""
+"""讀取 STANDARD NEXUS 特徵資料，將所選物種匯出為 Markdown 或 HTML 比較表。"""
 
 from __future__ import annotations
 
 import argparse
 import errno
+from html import escape
 import io
 from dataclasses import dataclass
 from pathlib import Path
@@ -390,24 +391,76 @@ def markdown_cell(value: str) -> str:
     return escaped.replace("|", "&#124;").replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
 
 
-def render_markdown(data: NexusData, selected: Sequence[str]) -> str:
+def table_rows(data: NexusData, selected: Sequence[str]) -> list[list[str]]:
     if not selected or len(set(selected)) != len(selected):
         raise NexusError("表格必須至少包含一個物種，且物種不可重複。")
     if any(taxon not in data.matrix for taxon in selected):
         raise NexusError("表格包含未知的物種。")
+    rows = [["特徵", *selected]]
+    for number, character in enumerate(data.characters, 1):
+        cells = [f"{number}. {character}"]
+        cells.extend(data.describe(number, data.matrix[taxon][number - 1]) for taxon in selected)
+        rows.append(cells)
+    return rows
+
+
+def render_markdown(data: NexusData, selected: Sequence[str]) -> str:
+    cells_by_row = table_rows(data, selected)
     rows = [
         "# 物種特徵比較表",
         "",
         "儲存格顯示原始狀態代碼及其 STATELABELS 說明文字，"
         "並區分缺失值、間隙／不適用、多態與不確定狀態。",
         "",
-        "| " + " | ".join(markdown_cell(value) for value in ["特徵", *selected]) + " |",
+        "| " + " | ".join(markdown_cell(value) for value in cells_by_row[0]) + " |",
         "| " + " | ".join("---" for _ in range(len(selected) + 1)) + " |",
     ]
-    for number, character in enumerate(data.characters, 1):
-        cells = [f"{number}. {character}"]
-        cells.extend(data.describe(number, data.matrix[taxon][number - 1]) for taxon in selected)
+    for cells in cells_by_row[1:]:
         rows.append("| " + " | ".join(markdown_cell(value) for value in cells) + " |")
+    return "\n".join(rows) + "\n"
+
+
+def render_html(data: NexusData, selected: Sequence[str]) -> str:
+    cells_by_row = table_rows(data, selected)
+
+    def cell(value: str) -> str:
+        return escape(value).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
+
+    rows = [
+        "<!DOCTYPE html>",
+        '<html lang="zh-Hant">',
+        "<head>",
+        '<meta charset="utf-8">',
+        "<title>物種特徵比較表</title>",
+        "<style>table { border-collapse: collapse; color: #222; background-color: #fff; } "
+        "th, td { border: 1px solid #999; padding: 0.5em; text-align: left; vertical-align: top; }</style>",
+        "</head>",
+        "<body>",
+        "<h1>物種特徵比較表</h1>",
+        "<p>儲存格顯示原始狀態代碼及其 STATELABELS 說明文字，"
+        "並區分缺失值、間隙／不適用、多態與不確定狀態。</p>",
+        "<table>",
+        "<thead>",
+        "<tr>" + "".join(f'<th scope="col">{cell(value)}</th>' for value in cells_by_row[0]) + "</tr>",
+        "</thead>",
+        "<tbody>",
+    ]
+    for number, cells in enumerate(cells_by_row[1:], 1):
+        states = [data.matrix[taxon][number - 1] for taxon in selected]
+        state_keys = [(state.kind, tuple(sorted(state.symbols))) for state in states]
+        distinct_states = sorted(set(state_keys))
+        colors = {
+            key: f"hsl(140, 55%, {96 - index * 14 / max(1, len(distinct_states) - 1):.2f}%)"
+            for index, key in enumerate(distinct_states)
+        }
+        rows.append(
+            "<tr>" + f'<th scope="row">{cell(cells[0])}</th>'
+            + "".join(
+                f'<td style="background-color: {colors[key]}">{cell(value)}</td>'
+                for value, key in zip(cells[1:], state_keys)
+            ) + "</tr>"
+        )
+    rows.extend(["</tbody>", "</table>", "</body>", "</html>"])
     return "\n".join(rows) + "\n"
 
 
@@ -433,6 +486,7 @@ class ChineseArgumentParser(argparse.ArgumentParser):
             (r"argument (.+): expected one argument", "參數 {} 必須指定一個值。"),
             (r"argument (.+): expected at least one argument", "參數 {} 必須指定至少一個值。"),
             (r"argument (.+): ignored explicit argument (.+)", "參數 {} 不接受指定的值 {}。"),
+            (r"argument (.+): invalid choice: (.+) \(choose from (.+)\)", "參數 {} 的值 {} 無效；可選值：{}。"),
         ]
         translated = "命令列參數格式無效；請使用 --help 查看用法。"
         for pattern, template in translations:
@@ -482,10 +536,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--list-taxa", action="store_true", help="只列出物種，不產生表格")
     parser.add_argument(
-        "-o", "--output", type=Path, metavar="輸出檔案",
-        help="Markdown 輸出路徑；預設：generated/<輸入檔名，不含副檔名>.md",
+        "--format", choices=("markdown", "html"), default="markdown",
+        help="輸出格式：markdown（預設）或 html",
     )
-    parser.add_argument("--force", action="store_true", help="允許覆寫既有的輸出檔案")
+    parser.add_argument(
+        "-o", "--output", type=Path, metavar="輸出檔案",
+        help="輸出路徑；預設：generated/<輸入檔名，不含副檔名>.md 或 .html（依 --format 決定）",
+    )
+    parser.add_argument("--force", action="store_true", help="直接覆寫既有的輸出檔案，不詢問確認")
     args = parser.parse_args(argv)
     try:
         data = parse_nexus(args.input.read_text(encoding="utf-8-sig"))
@@ -508,14 +566,32 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"錯誤：{error}", file=sys.stderr)
         else:
             selected = select_taxa(data, selectors)
-        output = args.output or Path("generated") / f"{args.input.stem}.md"
-        if output.suffix.lower() != ".md":
-            raise NexusError("輸出檔名必須以 .md 結尾。")
+        suffix = ".html" if args.format == "html" else ".md"
+        output = args.output or Path("generated") / f"{args.input.stem}{suffix}"
+        if output.suffix.lower() != suffix:
+            raise NexusError(f"輸出檔名必須以 {suffix} 結尾。")
         if output.resolve() == args.input.resolve():
             raise NexusError("輸出檔案不可覆寫輸入檔案。")
-        content = render_markdown(data, selected)
+        content = render_html(data, selected) if args.format == "html" else render_markdown(data, selected)
         output.parent.mkdir(parents=True, exist_ok=True)
-        with output.open("w" if args.force else "x", encoding="utf-8", newline="\n") as stream:
+        try:
+            stream = output.open("w" if args.force else "x", encoding="utf-8", newline="\n")
+        except FileExistsError:
+            if not sys.stdin.isatty() or not output.is_file():
+                raise
+            while True:
+                try:
+                    answer = input(f"輸出檔案已存在：{output}。是否覆寫？[y/N]：").strip().casefold()
+                except EOFError:
+                    raise NexusError("輸入已結束，尚未確認覆寫輸出檔案。") from None
+                if answer in ("y", "yes"):
+                    break
+                if answer in ("", "n", "no"):
+                    print("已取消，保留現有檔案。")
+                    return 0
+                print("請輸入 y 或 n（直接按 Enter 表示不覆寫）。", file=sys.stderr)
+            stream = output.open("w", encoding="utf-8", newline="\n")
+        with stream:
             stream.write(content)
         print(f"已寫入：{output}（{len(data.characters)} 個特徵，{len(selected)} 個物種）")
         return 0

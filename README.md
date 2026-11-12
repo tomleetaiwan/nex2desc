@@ -1,6 +1,6 @@
 # nex2desc
 
-以 Python 讀取 [PAUP*](https://paup.phylosolutions.com/) / [NEXUS](https://en.wikipedia.org/wiki/Nexus_file) .nex 形態特徵資料，選擇一個或多個物種，輸出 Markdown 比較表。只使用標準函式庫，不需要安裝第三方套件。
+以 Python 讀取 [PAUP*](https://paup.phylosolutions.com/) / [NEXUS](https://en.wikipedia.org/wiki/Nexus_file) .nex 形態特徵資料，選擇一個或多個物種，輸出 Markdown 或 HTML 比較表。只使用標準函式庫，不需要安裝第三方套件。
 
 ## 環境
 
@@ -23,11 +23,16 @@ python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-morocc
 
 # 只列出物種，不產生檔案
 python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-moroccan.nex --list-taxa
+
+# 輸出 HTML Table，可直接使用瀏覽器開啟
+python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-moroccan.nex --taxa 1 3-5 --format html -o .\generated\comparison.html
 ~~~
 
-- 預設輸出至 generated 目錄，檔名為輸入檔案的名稱（不含副檔名）加上 .md，也可使用 -o 指定。
-- 輸出目錄會自動建立；既有檔案不會被覆寫，除非指定 --force。
-- 在 Visual Studio Code 開啟輸出的檔案並使用 Markdown 預覽即可查看表格。
+- 預設格式為 Markdown（亦可指定 --format markdown）；使用 --format html 輸出含 UTF-8 編碼宣告與 HTML Table 的完整 HTML 文件。
+- 預設輸出至 generated 目錄，檔名為輸入檔案的名稱（不含副檔名）加上 .md 或 .html（依 --format 決定），也可使用 -o 指定；副檔名必須與格式相符。
+- 輸出目錄會自動建立；輸出檔案已存在且未指定 --force 時，會在互動終端機詢問是否覆寫。輸入 y／yes 確認，輸入 n／no 或直接按 Enter 則取消並保留現有檔案；其他輸入會重新詢問。
+- 指定 --force 可直接覆寫而不詢問；非互動執行遇到既有輸出檔案時，仍須指定 --force，否則回報錯誤，避免意外覆寫。
+- Markdown 可在 Visual Studio Code 使用 Markdown 預覽查看；HTML 可直接在瀏覽器開啟。
 - 非互動執行（例如批次腳本）必須使用 --taxa 或 --list-taxa。
 - 互動選取使用編號／範圍；指定名稱時使用 --taxa。
 - 選取順序就是欄位順序，重複選取同一物種只顯示一次；名稱比對不分大小寫。
@@ -49,6 +54,8 @@ python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-morocc
 - 引號內的方括號、逗號、分號與 '' 跳脫單引號均保留；引號外的 NEXUS 註解（包含巢狀註解）會忽略。
   未加引號的名稱中的底線依 NEXUS 慣例轉為空白。
 - Markdown 特殊字元、HTML 字元、管線與換行會跳脫，避免破壞表格。
+- HTML 使用相同的欄位順序與狀態說明，並跳脫物種名稱、特徵名稱與狀態文字中的 HTML 特殊字元；換行以 `<br>` 呈現。
+- HTML 表格會在每個特徵列內，以同一綠色系、不同深淺的淡色底色區隔完整 State；同列相同 State 使用相同底色。一般狀態、多態（例如 `(01)`）、不確定（例如 `{01}`）、缺失值 `?` 與不適用 `-` 分別配色；多態或不確定狀態內的符號順序不影響分組。底色深淺僅供區隔，不表示狀態的大小或優劣。配色以各列為單位，不代表跨列的狀態對應；Markdown 輸出不受影響。
 
 這是選取了六個物種後輸出的比較表：
 ![輸出表格範例](./images/table.png)
@@ -77,7 +84,7 @@ python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-morocc
 錯誤：必須具備 TAXLABELS、CHARLABELS、STATELABELS 與 MATRIX。
 ~~~
 
-程式會以非零退出碼結束，不會產生或覆寫 Markdown 表格，也不會自行猜測缺少的特徵名稱或狀態說明。指令名稱不分大小寫，但支援的是複數 STATELABELS，不會將單數 STATELABEL 視為同一指令。
+程式會以非零退出碼結束，不會產生或覆寫 Markdown 或 HTML 表格，也不會自行猜測缺少的特徵名稱或狀態說明。指令名稱不分大小寫，但支援的是複數 STATELABELS，不會將單數 STATELABEL 視為同一指令。
 
 ### 不支援的格式
 
@@ -93,4 +100,4 @@ python -m unittest discover -s .\tests -v
 
 測試用 NEXUS 檔案: 2009-early-and-middle-devonian-phacopidae-of-south-moroccan.nex 取自於 [MorphoBank](https://www.morphobank.org/project/2702/matrices) 是摩洛哥南部泥盆紀鏡眼三葉蟲支序分類論文 [Palaeontographica Canadiana No. 28: Early and Middle Devonian Phacopidae (Trilobita) of southern Morocco is a 2009 scientific monograph written by Ryan C. McKellar and Brian D. E. Chatterton.](https://www.researchgate.net/publication/232196035_Early_and_Middle_Devonian_Phacopidae_Trilobita_of_southern_Morocco) 當時以支序分類軟體 PAUP 分析時所使用之 NEXUS 檔案。
 
-測試案例包含該 NEXUS 檔案的 29 個物種 × 40 個特徵檔案、特殊標點／引號、缺失值、多態、不確定狀態、MATCHCHAR、錯誤輸入、選取順序與 Markdown 輸出／覆寫保護。
+測試案例包含該 NEXUS 檔案的 29 個物種 × 40 個特徵檔案、特殊標點／引號、缺失值、多態、不確定狀態、MATCHCHAR、錯誤輸入、選取順序、Markdown／HTML 輸出與覆寫保護。

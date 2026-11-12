@@ -1,12 +1,16 @@
 from contextlib import redirect_stderr, redirect_stdout
 import errno
+from html.parser import HTMLParser
 import io
 from pathlib import Path
+import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from nex2desc import NexusError, file_error_message, main, parse_nexus, render_markdown, select_taxa
+from nex2desc import NexusError, State, file_error_message, main, parse_nexus, render_html, render_markdown, select_taxa
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,6 +118,33 @@ class ParserTests(unittest.TestCase):
                 parse_nexus(text)
 
 
+class TableParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.attributes = []
+        self.cell = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.rows.append([])
+            self.attributes.append([])
+        elif tag in ("td", "th"):
+            self.cell = ""
+            self.attributes[-1].append(dict(attrs))
+        elif tag == "br" and self.cell is not None:
+            self.cell += "\n"
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell += data
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th"):
+            self.rows[-1].append(self.cell)
+            self.cell = None
+
+
 class SelectionAndMarkdownTests(unittest.TestCase):
     def setUp(self):
         self.data = parse_nexus(FIXTURE)
@@ -149,6 +180,107 @@ class SelectionAndMarkdownTests(unittest.TestCase):
         self.assertEqual(len(rows), 42)
         self.assertTrue(all(len(row.split("|")) == 32 for row in rows))
 
+    def test_html_table_matches_all_sample_values_in_selected_order(self):
+        data = parse_nexus(SAMPLE.read_text(encoding="utf-8"))
+        selected = list(reversed(data.taxa))
+        output = render_html(data, selected)
+        table = TableParser()
+        table.feed(output)
+        self.assertIn('<meta charset="utf-8">', output)
+        self.assertEqual(len(table.rows), 41)
+        self.assertEqual(table.rows[0], ["特徵", *selected])
+        for number, row in enumerate(table.rows[1:], 1):
+            self.assertEqual(row, [
+                f"{number}. {data.characters[number - 1]}",
+                *(data.describe(number, data.matrix[taxon][number - 1]) for taxon in selected),
+            ])
+
+    def test_html_escapes_all_cell_sources_and_preserves_special_states(self):
+        taxon = '<script>alert("x")</script> & species'
+        self.data.matrix[taxon] = self.data.matrix.pop("Alpha one")
+        self.data.characters[0] = 'a|b\r\n<c> & "quotes"\r*em*'
+        self.data.state_labels[1]["0"] = '<img src=x onerror="alert(1)"> & label'
+        output = render_html(self.data, [taxon, "Beta two"])
+        self.assertNotIn("<script>", output)
+        self.assertNotIn("<img", output)
+        self.assertIn("&lt;script&gt;", output)
+        self.assertIn("&amp;", output)
+        self.assertIn("&quot;", output)
+        table = TableParser()
+        table.feed(output)
+        self.assertEqual(table.rows[0], ["特徵", taxon, "Beta two"])
+        self.assertEqual(table.rows[1][0], '1. a|b\n<c> & "quotes"\n*em*')
+        self.assertEqual(table.rows[1][1], '0: <img src=x onerror="alert(1)"> & label')
+        self.assertIn("多態：", table.rows[1][2])
+        self.assertIn("不確定：", table.rows[2][2])
+        self.assertEqual(table.rows[3][1], "?: 缺失值")
+        self.assertEqual(table.rows[4][1], "-: 間隙／不適用")
+
+    def test_renderers_reject_invalid_species(self):
+        for render in (render_markdown, render_html):
+            for selected in ([], ["Alpha one", "Alpha one"], ["unknown"]):
+                with self.subTest(render=render.__name__, selected=selected), self.assertRaises(NexusError):
+                    render(self.data, selected)
+
+    def test_html_colors_group_complete_states_including_special_states(self):
+        states = [
+            State(("0",)), State(("1",)), State(("0",)),
+            State(("0", "1"), "polymorphic"), State(("1", "0"), "polymorphic"),
+            State(("0", "1"), "uncertain"), State(("?",)), State(("-",)),
+        ]
+        self.data.characters = ["Character"]
+        self.data.matrix = {f"Taxon {index}": [state] for index, state in enumerate(states)}
+        selected = list(self.data.matrix)
+        table = TableParser()
+        table.feed(render_html(self.data, selected))
+        styles = [attrs["style"] for attrs in table.attributes[1][1:]]
+        self.assertEqual(styles[0], styles[2])
+        self.assertEqual(styles[3], styles[4])
+        self.assertEqual(len(set(styles)), 6)
+        self.assertNotIn("style", table.attributes[1][0])
+        self.assertTrue(all("style" not in attrs for attrs in table.attributes[0]))
+        reversed_table = TableParser()
+        reversed_table.feed(render_html(self.data, list(reversed(selected))))
+        self.assertEqual(
+            [attrs["style"] for attrs in reversed_table.attributes[1][1:]],
+            list(reversed(styles)),
+        )
+
+    def test_html_colors_are_assigned_independently_per_row(self):
+        self.data.characters = self.data.characters[:2]
+        self.data.matrix = {
+            "Alpha one": [State(("0",)), State(("1",))],
+            "Beta two": [State(("1",)), State(("1",))],
+        }
+        table = TableParser()
+        table.feed(render_html(self.data, self.data.taxa))
+        self.assertNotEqual(table.attributes[1][1]["style"], table.attributes[1][2]["style"])
+        self.assertEqual(table.attributes[2][1]["style"], table.attributes[2][2]["style"])
+        self.assertEqual(table.attributes[1][1]["style"], table.attributes[2][1]["style"])
+
+    def test_html_uses_distinct_light_shades_of_one_color(self):
+        self.data.characters = ["Character"]
+        self.data.state_labels = {1: {str(index): "Same description" for index in range(20)}}
+        self.data.matrix = {f"Taxon {index}": [State((str(index),))] for index in range(20)}
+        table = TableParser()
+        table.feed(render_html(self.data, list(self.data.matrix)))
+        styles = [attrs["style"] for attrs in table.attributes[1][1:]]
+        self.assertEqual(len(set(styles)), 20)
+        hues, saturations, lightnesses = set(), set(), set()
+        for style in styles:
+            match = re.fullmatch(r"background-color: hsl\(([0-9.]+), ([0-9.]+)%, ([0-9.]+)%\)", style)
+            self.assertIsNotNone(match)
+            hue, saturation, lightness = map(float, match.groups())
+            self.assertTrue(130 <= hue <= 150)
+            self.assertTrue(0 < saturation <= 75)
+            self.assertTrue(82 <= lightness <= 96)
+            hues.add(hue)
+            saturations.add(saturation)
+            lightnesses.add(lightness)
+        self.assertEqual(len(hues), 1)
+        self.assertEqual(len(saturations), 1)
+        self.assertEqual(len(lightnesses), 20)
+
 
 class CliTests(unittest.TestCase):
     def run_cli(self, arguments):
@@ -167,12 +299,123 @@ class CliTests(unittest.TestCase):
             content = output.read_text(encoding="utf-8")
             self.assertIn("| 特徵 | Calyptaulax glabella | Acernaspis orestes |", content)
             self.assertEqual(len([row for row in content.splitlines() if row.startswith("|")]), 42)
-            code, _, stderr = self.run_cli(args)
+            with patch("sys.stdin.isatty", return_value=False), patch("builtins.input") as prompt:
+                code, _, stderr = self.run_cli(args)
+            prompt.assert_not_called()
             self.assertEqual(code, 1)
             self.assertIn("檔案已存在；如需覆寫，請指定 --force", stderr)
             self.assertIn(str(output), stderr)
             self.assertEqual(output.read_text(encoding="utf-8"), content)
-            self.assertEqual(self.run_cli(args + ["--force"])[0], 0)
+            with patch("sys.stdin.isatty", return_value=True), patch("builtins.input") as prompt:
+                self.assertEqual(self.run_cli(args + ["--force"])[0], 0)
+            prompt.assert_not_called()
+
+    def test_html_export_and_overwrite_confirmation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "subdir" / "out.html"
+            args = [str(SAMPLE), "--taxa", "2", "1", "--format", "html", "-o", str(output)]
+            code, stdout, stderr = self.run_cli(args)
+            self.assertEqual((code, stderr), (0, ""))
+            self.assertIn("40 個特徵，2 個物種", stdout)
+            table = TableParser()
+            table.feed(output.read_text(encoding="utf-8"))
+            self.assertEqual(table.rows[0], ["特徵", "Acernaspis orestes", "Calyptaulax glabella"])
+            for answer in ("n", "y"):
+                output.write_text("original", encoding="utf-8")
+                with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value=answer):
+                    code, _, stderr = self.run_cli(args)
+                self.assertEqual((code, stderr), (0, ""))
+                if answer == "n":
+                    self.assertEqual(output.read_text(encoding="utf-8"), "original")
+                else:
+                    self.assertIn("<table>", output.read_text(encoding="utf-8"))
+            with patch("sys.stdin.isatty", return_value=False), patch("builtins.input") as prompt:
+                code, _, stderr = self.run_cli(args)
+                self.assertEqual(code, 1)
+                self.assertIn("--force", stderr)
+                self.assertEqual(self.run_cli(args + ["--force"])[0], 0)
+            prompt.assert_not_called()
+
+    def test_default_output_paths_follow_format(self):
+        for format_name, suffix in (("markdown", ".md"), ("html", ".html")):
+            with self.subTest(format=format_name), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "nex2desc.py"), str(SAMPLE),
+                     "--taxa", "1", "--format", format_name],
+                    cwd=directory, capture_output=True, encoding="utf-8",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = Path(directory) / "generated" / f"{SAMPLE.stem}{suffix}"
+                self.assertTrue(output.is_file())
+                content = output.read_text(encoding="utf-8")
+                self.assertIn("<table>" if format_name == "html" else "| 特徵 |", content)
+
+    def test_output_extension_must_match_format(self):
+        for format_name, suffix, expected in (("html", ".md", ".html"), ("markdown", ".html", ".md")):
+            with self.subTest(format=format_name), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / f"out{suffix}"
+                code, _, stderr = self.run_cli(
+                    [str(SAMPLE), "--taxa", "1", "--format", format_name, "-o", str(output)],
+                )
+                self.assertEqual(code, 1)
+                self.assertIn(f"輸出檔名必須以 {expected} 結尾", stderr)
+                self.assertFalse(output.exists())
+
+    def test_existing_output_prompts_and_overwrites_only_after_confirmation(self):
+        for answer in ("y", " YES "):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "out.md"
+                output.write_text("original", encoding="utf-8")
+                with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value=answer) as prompt:
+                    code, stdout, stderr = self.run_cli([str(SAMPLE), "--taxa", "1", "-o", str(output)])
+                self.assertEqual((code, stderr), (0, ""))
+                self.assertIn("已寫入", stdout)
+                self.assertIn(str(output), prompt.call_args.args[0])
+                self.assertIn("[y/N]", prompt.call_args.args[0])
+                self.assertIn("| 特徵 | Calyptaulax glabella |", output.read_text(encoding="utf-8"))
+
+    def test_declining_overwrite_preserves_existing_output(self):
+        for answer in ("", "n", " NO "):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "out.md"
+                output.write_text("original", encoding="utf-8")
+                with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value=answer):
+                    code, stdout, stderr = self.run_cli([str(SAMPLE), "--taxa", "1", "-o", str(output)])
+                self.assertEqual((code, stderr), (0, ""))
+                self.assertIn("已取消，保留現有檔案", stdout)
+                self.assertNotIn("已寫入", stdout)
+                self.assertEqual(output.read_text(encoding="utf-8"), "original")
+
+    def test_overwrite_reprompts_invalid_answer_without_truncating_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out.md"
+            output.write_text("original", encoding="utf-8")
+            answers = iter(["invalid", "y"])
+
+            def answer_prompt(prompt):
+                self.assertEqual(output.read_text(encoding="utf-8"), "original")
+                return next(answers)
+
+            with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", side_effect=answer_prompt):
+                code, _, stderr = self.run_cli([str(SAMPLE), "--taxa", "1", "-o", str(output)])
+            self.assertEqual(code, 0)
+            self.assertIn("請輸入 y 或 n", stderr)
+            self.assertIn("# 物種特徵比較表", output.read_text(encoding="utf-8"))
+
+    def test_overwrite_eof_and_interrupt_preserve_existing_output(self):
+        for exception, expected_code, expected in [
+            (EOFError, 1, "輸入已結束，尚未確認覆寫輸出檔案"),
+            (KeyboardInterrupt, 130, "已取消"),
+        ]:
+            with self.subTest(exception=exception), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "out.md"
+                output.write_text("original", encoding="utf-8")
+                with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", side_effect=exception):
+                    code, stdout, stderr = self.run_cli([str(SAMPLE), "--taxa", "1", "-o", str(output)])
+                self.assertEqual(code, expected_code)
+                self.assertIn(expected, stderr)
+                self.assertNotIn("已寫入", stdout)
+                self.assertEqual(output.read_text(encoding="utf-8"), "original")
 
     def test_listing_and_invalid_selection_do_not_write_output(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -240,6 +483,7 @@ class CliTests(unittest.TestCase):
             ([str(SAMPLE), "--taxa"], "必須指定至少一個值"),
             ([str(SAMPLE), "-o"], "必須指定一個值"),
             ([str(SAMPLE), "--force=yes"], "不接受指定的值"),
+            ([str(SAMPLE), "--format", "csv"], "可選值："),
         ]
         for arguments, expected in cases:
             stdout, stderr = io.StringIO(), io.StringIO()
