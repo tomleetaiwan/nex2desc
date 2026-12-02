@@ -219,8 +219,69 @@ class SelectionAndMarkdownTests(unittest.TestCase):
     def test_renderers_reject_invalid_species(self):
         for render in (render_markdown, render_html):
             for selected in ([], ["Alpha one", "Alpha one"], ["unknown"]):
-                with self.subTest(render=render.__name__, selected=selected), self.assertRaises(NexusError):
-                    render(self.data, selected)
+                for transpose in (False, True):
+                    with self.subTest(render=render.__name__, selected=selected, transpose=transpose):
+                        with self.assertRaises(NexusError):
+                            render(self.data, selected, transpose=transpose)
+
+    def test_transposed_sample_preserves_all_values_order_and_html_colors(self):
+        data = parse_nexus(SAMPLE.read_text(encoding="utf-8"))
+        for selected in (list(reversed(data.taxa)), data.taxa[:1]):
+            with self.subTest(selected=selected):
+                normal_html, transposed_html = TableParser(), TableParser()
+                normal_html.feed(render_html(data, selected))
+                transposed_html.feed(render_html(data, selected, transpose=True))
+                expected = [list(column) for column in zip(*normal_html.rows)]
+                expected[0][0] = "物種"
+                self.assertEqual(transposed_html.rows, expected)
+                self.assertEqual(len(transposed_html.rows), len(selected) + 1)
+                self.assertTrue(all(len(row) == 41 for row in transposed_html.rows))
+                self.assertTrue(all("style" not in attrs for attrs in transposed_html.attributes[0]))
+                for row_index in range(1, len(selected) + 1):
+                    self.assertEqual(transposed_html.attributes[row_index][0]["scope"], "row")
+                    self.assertNotIn("style", transposed_html.attributes[row_index][0])
+                    for column_index in range(1, 41):
+                        self.assertEqual(
+                            transposed_html.attributes[row_index][column_index]["style"],
+                            normal_html.attributes[column_index][row_index]["style"],
+                        )
+                normal_md = [
+                    row.split(" | ") for row in render_markdown(data, selected).splitlines()
+                    if row.startswith("|")
+                ]
+                transposed_md = [
+                    row.split(" | ") for row in render_markdown(data, selected, transpose=True).splitlines()
+                    if row.startswith("|")
+                ]
+                # Strip the outer pipes before comparing the transposed cell values.
+                normal_cells = [[cell.strip("| ") for cell in row] for row in normal_md]
+                expected_md = [list(column) for column in zip(normal_cells[0], *normal_cells[2:])]
+                expected_md[0][0] = "物種"
+                actual_md = [[cell.strip("| ") for cell in row] for row in transposed_md]
+                self.assertEqual([actual_md[0], *actual_md[2:]], expected_md)
+                self.assertEqual(actual_md[1], ["---"] * 41)
+
+    def test_transposed_renderers_escape_headers_and_preserve_special_states(self):
+        taxon = "Taxon | <tag>\nsecond"
+        self.data.matrix[taxon] = self.data.matrix.pop("Alpha one")
+        self.data.characters[0] = "Width | <wide>\nnext"
+        selected = ["Beta two", taxon]
+        html = render_html(self.data, selected, transpose=True)
+        table = TableParser()
+        table.feed(html)
+        self.assertEqual(table.rows[0][1], "1. Width | <wide>\nnext")
+        self.assertEqual(table.rows[2][0], taxon)
+        for index, name in enumerate(selected, 1):
+            self.assertEqual(table.rows[index][1:], [
+                self.data.describe(number, state)
+                for number, state in enumerate(self.data.matrix[name], 1)
+            ])
+        self.assertNotIn("<tag>", html)
+        self.assertNotIn("<wide>", html)
+        markdown = render_markdown(self.data, selected, transpose=True)
+        self.assertIn("Width &#124; &lt;wide&gt;<br>next", markdown)
+        self.assertIn("Taxon &#124; &lt;tag&gt;<br>second", markdown)
+        self.assertEqual(len([row for row in markdown.splitlines() if row.startswith("|")]), 4)
 
     def test_html_colors_group_complete_states_including_special_states(self):
         states = [
@@ -288,6 +349,21 @@ class CliTests(unittest.TestCase):
         with redirect_stdout(stdout), redirect_stderr(stderr):
             code = main(arguments)
         return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_transposed_export_in_both_formats(self):
+        data = parse_nexus(SAMPLE.read_text(encoding="utf-8"))
+        selected = [data.taxa[1], data.taxa[0]]
+        for format_name, suffix, render in (
+            ("markdown", ".md", render_markdown), ("html", ".html", render_html),
+        ):
+            with self.subTest(format=format_name), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / f"transposed{suffix}"
+                code, _, stderr = self.run_cli([
+                    str(SAMPLE), "--taxa", "2", "1", "--transpose",
+                    "--format", format_name, "-o", str(output),
+                ])
+                self.assertEqual((code, stderr), (0, ""))
+                self.assertEqual(output.read_text(encoding="utf-8"), render(data, selected, transpose=True))
 
     def test_export_and_overwrite_protection(self):
         with tempfile.TemporaryDirectory() as directory:

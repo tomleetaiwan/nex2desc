@@ -391,7 +391,9 @@ def markdown_cell(value: str) -> str:
     return escaped.replace("|", "&#124;").replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
 
 
-def table_rows(data: NexusData, selected: Sequence[str]) -> list[list[str]]:
+def table_rows(
+    data: NexusData, selected: Sequence[str], transpose: bool = False,
+) -> list[list[str]]:
     if not selected or len(set(selected)) != len(selected):
         raise NexusError("表格必須至少包含一個物種，且物種不可重複。")
     if any(taxon not in data.matrix for taxon in selected):
@@ -401,11 +403,16 @@ def table_rows(data: NexusData, selected: Sequence[str]) -> list[list[str]]:
         cells = [f"{number}. {character}"]
         cells.extend(data.describe(number, data.matrix[taxon][number - 1]) for taxon in selected)
         rows.append(cells)
+    if transpose:
+        rows = [list(column) for column in zip(*rows)]
+        rows[0][0] = "物種"
     return rows
 
 
-def render_markdown(data: NexusData, selected: Sequence[str]) -> str:
-    cells_by_row = table_rows(data, selected)
+def render_markdown(
+    data: NexusData, selected: Sequence[str], transpose: bool = False,
+) -> str:
+    cells_by_row = table_rows(data, selected, transpose)
     rows = [
         "# 物種特徵比較表",
         "",
@@ -413,15 +420,17 @@ def render_markdown(data: NexusData, selected: Sequence[str]) -> str:
         "並區分缺失值、間隙／不適用、多態與不確定狀態。",
         "",
         "| " + " | ".join(markdown_cell(value) for value in cells_by_row[0]) + " |",
-        "| " + " | ".join("---" for _ in range(len(selected) + 1)) + " |",
+        "| " + " | ".join("---" for _ in cells_by_row[0]) + " |",
     ]
     for cells in cells_by_row[1:]:
         rows.append("| " + " | ".join(markdown_cell(value) for value in cells) + " |")
     return "\n".join(rows) + "\n"
 
 
-def render_html(data: NexusData, selected: Sequence[str]) -> str:
-    cells_by_row = table_rows(data, selected)
+def render_html(
+    data: NexusData, selected: Sequence[str], transpose: bool = False,
+) -> str:
+    cells_by_row = table_rows(data, selected, transpose)
 
     def cell(value: str) -> str:
         return escape(value).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
@@ -445,7 +454,8 @@ def render_html(data: NexusData, selected: Sequence[str]) -> str:
         "</thead>",
         "<tbody>",
     ]
-    for number, cells in enumerate(cells_by_row[1:], 1):
+    colors_by_row: list[list[str]] = []
+    for number in range(1, len(data.characters) + 1):
         states = [data.matrix[taxon][number - 1] for taxon in selected]
         state_keys = [(state.kind, tuple(sorted(state.symbols))) for state in states]
         distinct_states = sorted(set(state_keys))
@@ -453,11 +463,15 @@ def render_html(data: NexusData, selected: Sequence[str]) -> str:
             key: f"hsl(140, 55%, {96 - index * 14 / max(1, len(distinct_states) - 1):.2f}%)"
             for index, key in enumerate(distinct_states)
         }
+        colors_by_row.append([colors[key] for key in state_keys])
+    if transpose:
+        colors_by_row = [list(column) for column in zip(*colors_by_row)]
+    for cells, cell_colors in zip(cells_by_row[1:], colors_by_row):
         rows.append(
             "<tr>" + f'<th scope="row">{cell(cells[0])}</th>'
             + "".join(
-                f'<td style="background-color: {colors[key]}">{cell(value)}</td>'
-                for value, key in zip(cells[1:], state_keys)
+                f'<td style="background-color: {color}">{cell(value)}</td>'
+                for value, color in zip(cells[1:], cell_colors)
             ) + "</tr>"
         )
     rows.extend(["</tbody>", "</table>", "</body>", "</html>"])
@@ -540,6 +554,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="輸出格式：markdown（預設）或 html",
     )
     parser.add_argument(
+        "--transpose", action="store_true",
+        help="改為物種為列、特徵為欄；預設為特徵為列、物種為欄",
+    )
+    parser.add_argument(
         "-o", "--output", type=Path, metavar="輸出檔案",
         help="輸出路徑；預設：generated/<輸入檔名，不含副檔名>.md 或 .html（依 --format 決定）",
     )
@@ -572,7 +590,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise NexusError(f"輸出檔名必須以 {suffix} 結尾。")
         if output.resolve() == args.input.resolve():
             raise NexusError("輸出檔案不可覆寫輸入檔案。")
-        content = render_html(data, selected) if args.format == "html" else render_markdown(data, selected)
+        render = render_html if args.format == "html" else render_markdown
+        content = render(data, selected, transpose=args.transpose)
         output.parent.mkdir(parents=True, exist_ok=True)
         try:
             stream = output.open("w" if args.force else "x", encoding="utf-8", newline="\n")

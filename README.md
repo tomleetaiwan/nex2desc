@@ -26,6 +26,10 @@ python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-morocc
 
 # 輸出 HTML Table，可直接使用瀏覽器開啟
 python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-moroccan.nex --taxa 1 3-5 --format html -o .\generated\comparison.html
+
+# 轉置表格：物種為列（Row）、特徵為欄（Column），Markdown 與 HTML 都支援
+python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-moroccan.nex --taxa 1 3-5 --transpose -o .\generated\transposed.md
+python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-moroccan.nex --taxa 1 3-5 --transpose --format html -o .\generated\transposed.html
 ~~~
 
 - 預設格式為 Markdown（亦可指定 --format markdown）；使用 --format html 輸出含 UTF-8 編碼宣告與 HTML Table 的完整 HTML 文件。
@@ -35,7 +39,7 @@ python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-morocc
 - Markdown 可在 Visual Studio Code 使用 Markdown 預覽查看；HTML 可直接在瀏覽器開啟。
 - 非互動執行（例如批次腳本）必須使用 --taxa 或 --list-taxa。
 - 互動選取使用編號／範圍；指定名稱時使用 --taxa。
-- 選取順序就是欄位順序，重複選取同一物種只顯示一次；名稱比對不分大小寫。
+- 選取順序就是物種欄位順序（使用 --transpose 時為物種列順序），重複選取同一物種只顯示一次；名稱比對不分大小寫。
 - 命令列使用說明（--help）、提示、錯誤訊息與表格標題均使用正體中文。
 - 原始檔案中的物種名稱、特徵名稱與狀態說明文字會原樣保留，不會翻譯。
 - 參數名稱（例如 --taxa）與 NEXUS 指令名稱維持不變。
@@ -43,8 +47,8 @@ python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-morocc
 
 ## 表格與狀態對應
 
-- 每列是 CHARLABELS 的一個特徵，附原始的 1-based 特徵編號。
-- 每個所選物種是獨立欄位，讀取該物種 MATRIX 的全部 NCHAR 個狀態。
+- 預設每列是 CHARLABELS 的一個特徵，附原始的 1-based 特徵編號；每個所選物種是獨立欄位，讀取該物種 MATRIX 的全部 NCHAR 個狀態。
+- 指定 --transpose 後，每列是一個所選物種，每欄是一個特徵；首欄標題為「物種」，特徵欄標題保留原始編號與名稱。未指定時維持原本顯示方式。
 - STATELABELS 的特徵編號從 1 開始；狀態文字依 FORMAT SYMBOLS 順序對應。
   例如 SYMBOLS="0123456" 的第一段文字對應 0，第二段對應 1。
 - 儲存格保留狀態代碼與說明，例如「1: 56.0-60.9%」。
@@ -56,6 +60,7 @@ python .\nex2desc.py .\2009-early-and-middle-devonian-phacopidae-of-south-morocc
 - Markdown 特殊字元、HTML 字元、管線與換行會跳脫，避免破壞表格。
 - HTML 使用相同的欄位順序與狀態說明，並跳脫物種名稱、特徵名稱與狀態文字中的 HTML 特殊字元；換行以 `<br>` 呈現。
 - HTML 表格會在每個特徵列內，以同一綠色系、不同深淺的淡色底色區隔完整 State；同列相同 State 使用相同底色。一般狀態、多態（例如 `(01)`）、不確定（例如 `{01}`）、缺失值 `?` 與不適用 `-` 分別配色；多態或不確定狀態內的符號順序不影響分組。底色深淺僅供區隔，不表示狀態的大小或優劣。配色以各列為單位，不代表跨列的狀態對應；Markdown 輸出不受影響。
+- 使用 --transpose 時，HTML 配色仍以各特徵為單位（此時為各欄），不會改成比較同一物種的不同特徵。
 
 這是選取了六個物種後輸出的比較表：
 ![輸出表格範例](./images/table.png)
